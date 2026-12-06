@@ -1,0 +1,79 @@
+setwd("D:/WDR4/7-WDR4-GSEA ") 
+rm(list = ls())
+
+library(limma)
+library(org.Hs.eg.db)
+library(clusterProfiler)
+library(enrichplot)
+library(cowplot)
+library(dplyr)
+library(ggplot2)
+library(enrichplot)
+      
+rt=read.table("limma_all_diff_7.txt", header=T, sep="\t", check.names=F)
+data=rt[order(rt[,"logFC"], decreasing = T),]
+genelist = setNames(data$logFC, data$Gene_Symbol)
+print(data)
+
+hallmark = read.gmt("h.all.v2025.1.Hs.symbols.gmt")
+#gmt[,1] = gsub("KEGG_", "", gmt[,1])
+
+#gmt = read.gmt("c5.go.v7.4.symbols.gmt")
+#gmt[,1] = gsub("GO", "", gmt[,1])
+
+GSEA= GSEA(genelist, 
+           TERM2GENE = hallmark, 
+           pvalueCutoff = 0.05,
+           pAdjustMethod = 'BH',
+           minGSSize = 10, 
+           maxGSSize = 500,
+           eps = 0)
+
+
+GSEA= GSEA(genelist, 
+           TERM2GENE = hallmark, 
+           pvalueCutoff = 0.05,
+           pAdjustMethod = 'BH')#,
+          # minGSSize = 20, 
+           #maxGSSize = 500,
+           #eps = 0)
+GSEA_result <-GSEA@result
+
+{p3 = gseaplot2(GSEA, geneSetID = 1:7)}
+p3
+ggsave("hallmark.pdf", plot = p3, width = 10, height = 8)
+dev.off()
+
+rt1=read.table("limma_all_diff_231.txt", header=T, sep="\t", check.names=F)
+data1=rt1[order(rt1[,"logFC"], decreasing = T),]
+genelist1 = setNames(data1$logFC, data1$Gene_Symbol)
+print(data1)
+
+hallmark = read.gmt("h.all.v2025.1.Hs.symbols.gmt")
+#gmt[,1] = gsub("KEGG_", "", gmt[,1])
+
+#gmt = read.gmt("c5.go.v7.4.symbols.gmt")
+#gmt[,1] = gsub("GO", "", gmt[,1])
+
+GSEA= GSEA(genelist1, 
+           TERM2GENE = hallmark, 
+           pvalueCutoff = 0.05,
+           pAdjustMethod = 'BH',
+           minGSSize = 10, 
+           maxGSSize = 500,
+           eps = 0)
+
+
+GSEA= GSEA(genelist1, 
+           TERM2GENE = hallmark, 
+           pvalueCutoff = 0.05,
+           pAdjustMethod = 'BH')#,
+# minGSSize = 20, 
+#maxGSSize = 500,
+#eps = 0)
+GSEA_result <-GSEA@result
+
+{p3 = gseaplot2(GSEA, geneSetID = 1:8)}
+p3
+ggsave("hallmark_231.pdf", plot = p3, width = 13, height = 10)
+dev.off()
