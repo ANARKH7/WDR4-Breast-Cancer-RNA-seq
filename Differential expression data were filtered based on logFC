@@ -1,0 +1,37 @@
+library(data.table)
+library(tidyverse)
+data1 <- fread("TCGA_BRAC_TPM_log2.csv")
+datExpr0 <- data1 %>% column_to_rownames('V1')
+
+data2 <- fread("group_merge.csv")
+design <- model.matrix(~ 0 + data2$type) 
+colnames(design) <- levels(factor(data2$type)) 
+rownames(design) <- rownames(data2) 
+library(limma)
+contrasts <- makeContrasts(DE_group = tumor - normal, 
+                           levels = design) 
+contrasts                  # treatment 1；control -1. 
+data3=apply(datExpr0,2,as.numeric)
+rownames(data3, do.NULL = TRUE, prefix = "row")
+rownames(data3) <- data1$V1
+
+fit1 <- lmFit(data3, 
+             design) 
+fit2 <- contrasts.fit(fit1,  
+                     contrasts) 
+fit3 <- eBayes(fit2) 
+DE_result <- topTable(fit3, 
+                      number = Inf) 
+head(DE_result) 
+dim(DE_result) 
+ DE_result1 <- DE_result %>% 
+  rownames_to_column("Gene_Symbol") %>% 
+  mutate(Type = if_else(adj.P.Val >= 0.05, 
+                        "ns", 
+                        if_else(abs(logFC) < 0.5, "ns", 
+                                if_else(logFC >= 1, "up", "down")))) %>% 
+  arrange(desc(abs(logFC))) 
+dim(DE_result1) 
+write_tsv(DE_result1, "expr_batch_DE_result_all.txt") 
+save(DE_result1, file = "expr_batch_DE_result_all.Rdata") 
+load(file = "expr_batch_DE_result_all.Rdata") 
