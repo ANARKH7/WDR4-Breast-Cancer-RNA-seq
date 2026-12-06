@@ -1,0 +1,616 @@
+rm(list=ls())
+options(stringsAsFactors = F) 
+#source('scRNA_scripts/lib.R')
+getwd()
+library(COSG)
+# devtools::install_github('genecell/COSGR')
+library(harmony)
+
+
+#QC
+library(ggsci)
+library(dplyr) 
+library(future)
+library(Seurat)
+library(clustree)
+library(cowplot)
+library(data.table)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(stringr)
+library(tibble)
+
+sce.all = readRDS("sce.all-12.rds")
+
+library(stringr)
+sce.all$group=str_split(colnames(sce.all), "_",simplify = T)[,1]
+
+#table(str_split(names(sce.all),"_",simplify = T)[,1])
+#table(sce.all) 
+dim(sce.all)
+table(sce.all$orig.ident) 
+sce.all$orig.ident=str_split(colnames(sce.all), "_",simplify = T)[,1]
+
+sce.all[["percent.mt"]] <- PercentageFeatureSet(sce.all, pattern = "^MT-")
+HB.genes <- c("HBA1","HBA2","HBB","HBD","HBE1","HBG1","HBG2","HBM","HBQ1","HBZ")
+HB.genes <- CaseMatch(HB.genes, rownames(sce.all))
+sce.all[["percent.HB"]]<-PercentageFeatureSet(sce.all, features=HB.genes) 
+FeatureScatter(sce.all,"nCount_RNA", "percent.mt", group.by = "orig.ident")
+FeatureScatter(sce.all,"nCount_RNA", "nFeature_RNA", group.by = "orig.ident")
+
+theme_set2 = theme(axis.title.x = element_blank())
+plot.features = c("nFeature_RNA", "nCount_RNA", "percent.mt","percent.HB")
+group = "orig.ident"
+
+plots = list()
+for (i in c(1:length(plot.features))) {
+  plots[[i]] = VlnPlot(sce.all, group.by = group, pt.size = 0,
+                       features = plot.features[i]) + theme_set2 + NoLegend()}
+violin <- wrap_plots(plots = plots, nrows=2)
+violin
+ggsave("1vlnplot_before_qc.pdf", plot = violin, width = 14, height = 8)
+dim(sce.all)
+
+minGene=200
+maxGene=8000
+#counts
+minUMI=500
+#maxUMI=100000
+pctMT=10
+pctHB=1
+sce.all <- subset(sce.all, subset = nFeature_RNA >minGene & nFeature_RNA < maxGene &
+                    nCount_RNA > minUMI & percent.mt < pctMT & percent.HB < pctHB)
+
+plots = list()
+for (i in seq_along(plot.features)) {
+  plots[[i]] = VlnPlot(sce.all, group.by = group, pt.size = 0,
+                       features = plot.features[i]) + theme_set2 + NoLegend()}
+violin <- wrap_plots(plots = plots, nrow=2)
+violin
+
+ggsave("2vlnplot_after_qc.pdf", plot = violin, width = 14, height = 8)
+dim(sce.all)
+
+saveRDS(sce.all,"1sce.all_qc.rds")
+sce.all = readRDS("1sce.all_qc.rds")
+
+
+# Normalize
+rm(list=ls())
+setwd("D:/WDR4 ")
+
+library(Seurat)
+library(data.table)
+library(stringr)
+library(tibble)
+library(ggplot2)
+library(patchwork)
+library(DoubletFinder)
+
+sce.all = readRDS("2sce.all_tsne.rds")
+
+sce.all <- NormalizeData(sce.all, normalization.method = "LogNormalize", scale.factor = 10000)
+
+sce.all <-FindVariableFeatures(sce.all, selection.method = "vst", nfeatures = 3000)
+
+sce.all <- ScaleData(sce.all)
+
+
+saveRDS(sce.all,"2sce.all_Normalize.rds") 
+
+# Remove double cells
+rm(list=ls())
+setwd("D:/ ")
+
+library(Seurat)
+library(data.table)
+library(stringr)
+library(tibble)
+library(ggplot2)
+library(patchwork)
+library(DoubletFinder)
+#remotes::install_github('chris-mcginnis-ucsf/DoubletFinder', force = TRUE)
+sce.all = readRDS("1sce.all_qc.rds")
+
+sce.all = sce.all %>%
+  NormalizeData() %>%
+  FindVariableFeatures() %>%
+  ScaleData()
+
+sce.all = sce.all %>%
+  RunPCA() %>%
+  RunUMAP(dims = 1:30) %>%
+  RunTSNE(dims = 1:30) %>%
+  FindNeighbors(dims = 1:30) %>%
+  FindClusters(resolution = 0.1)
+
+saveRDS(sce.all,"2sce.all_tsne.rds")
+
+sce.all = readRDS("2sce.all_tsne.rds")
+library(DoubletFinder)
+library(maps)
+
+sweep.res.list <- paramSweep(sce.all, PCs = 1:30, sct = FALSE)
+sweep.stats <- summarizeSweep(sweep.res.list, GT = FALSE)
+bcmvn <- find.pK(sweep.stats)
+pk_best = bcmvn %>%
+  dplyr::arrange(desc(BCmetric)) %>%
+  dplyr::pull(pK) %>%
+  .[1] %>% as.character() %>% as.numeric()
+
+annotations <- sce.all$seurat_clusters
+homotypic.prop <- modelHomotypic(annotations)
+print(homotypic.prop)
+nExp_poi <- round(0.07*nrow(sce.all@meta.data))
+nExp_poi.adj <- round(nExp_poi*(1-homotypic.prop))
+
+
+sce.all <- doubletFinder(sce.all, PCs = 1:30,
+                         pN = 0.25, pK = pk_best, nExp = nExp_poi.adj,
+                         reuse.pANN = FALSE, sct = FALSE)
+
+colnames(sce.all@meta.data)
+
+colnames(sce.all@meta.data)[length(colnames(sce.all@meta.data))-1] <- "Double_score"
+colnames(sce.all@meta.data)[length(colnames(sce.all@meta.data))] <- "Is_Double"
+
+
+head(sce.all@meta.data[,c("Double_score","Is_Double")])
+
+DimPlot(sce.all, reduction = "tsne", group.by = "Is_Double")
+
+VlnPlot(sce.all, group.by = "Is_Double",
+        features = c("nCount_RNA", "nFeature_RNA"),
+        pt.size = 0, ncol = 2)
+saveRDS(sce.all,"2sce.all_double_front.rds")
+
+
+sce.all = readRDS("2sce.all_double_front.rds")
+table(sce.all@meta.data$Is_Double)
+
+sce.all <- subset(sce.all, Is_Double == "Singlet")
+
+saveRDS(sce.all,"2sce.all_double_after.rds")
+
+
+
+
+
+# Cell annotation
+rm(list=ls())
+setwd("D:/WDR4 ")
+
+#devtools::install_github("PaulingLiu/ROGUE")
+
+library(Seurat)
+library(data.table)
+library(stringr)
+library(tibble)
+library(ggplot2)
+library(patchwork)
+library(DoubletFinder)
+library(ROGUE)
+library(clustree)
+library(harmony)
+library(dplyr)
+
+sce.all = readRDS("5sce.all_UMAP.TSEN_harmony_0.1.rds")
+
+table(Idents(sce.all))
+#Idents(sce.all) = "orig.ident"
+#table(Idents(sce.all))
+library(Seurat)
+
+sce.all <- JoinLayers(sce.all) 
+sce.all.markers1 <- FindAllMarkers(sce.all, only.pos = TRUE, logfc.threshold = 1,)
+write.csv(sce.all.markers1, file = "markers.1.csv")
+
+sce.all.markers3 <- FindAllMarkers(sce.all, only.pos = TRUE, logfc.threshold = 1, min.pct = 0.3)
+write.csv(sce.all.markers3,file = "markers.celltype.RNA.csv")
+
+sce.all.markers2 <- FindAllMarkers(sce.all, only.pos = TRUE, logfc.threshold = 1, min.pct = 0.25)
+write.csv(sce.all.markers2,file = "markers.celltype.RNA0.25.csv")
+
+markers <- c("WDR4") 
+p <- FeaturePlot(sce.all, features = markers)
+ggsave("WDR4.pdf", p, width = 4, height = 4)
+
+p <- DotPlot(sce.all, features = markers) + RotatedAxis()
+
+p <- VlnPlot(sce.all, features = markers, stack = T, flip = T) + NoLegend()
+ggsave("3.pdf", p, width = 14, height = 6)
+
+pdf(file = "4.pdf", width = 7, height = 6)
+DimPlot(sce.all, reduction = "umap", label = T) 
+dev.off()
+
+DimPlot(sce.all, reduction = "umap", group.by = "cellgroup", split.by = ) 
+
+
+library(ggplot2)
+library(Seurat)
+library(cowplot)
+
+markers <- c("IL7R",  "CD3D","CD2",    #T cells
+             "CD79A", "MS4A1", "CD19", #B_cells
+             "CD68","CSF1R","LYZ",  #Myeloid cells
+             "EPCAM", "KRT19","KRT8", "KRT17",#Epithelials
+             "COL1A1","COL3A1",     #Fibroblasts
+             "VWF","PECAM1","CDH5",    #Endothelials
+             "GATA2", "KIT",  "CPA3",      #Mastcells
+             "RGS5","MCAM","MYH11")        #Pericytes   
+
+sce.all$celltype <- recode(sce.all@meta.data$seurat_clusters,
+                             "0" = "Epithelials",
+                             "1" = "Fibroblasts",
+                             "2" = "Epithelials",
+                             "3" = "T cells",
+                             "4" = "Epithelials",
+                             "5" = "Epithelials",
+                             "6" = "Myeloid cells",
+                             "7" = "Epithelials",
+                             "8" = "Endothelials",
+                             "9" = "T cells",
+                             "10" = "Epithelials",
+                             "11" = "B cells",
+                             "12" = "Pericytes",
+                             "13" = "Epithelials",
+                             "14" = "Epithelials",
+                             "15" = "T cells",
+                             "16" = "Epithelials",
+                             "17" = "Mast cells",
+                             "18" = "Epithelials",
+                             "19" = "T cells",
+                             "20" = "Epithelials",
+                             "21" = "T cells",
+                             "22" = "Epithelials",
+                             "23" = "Myeloid cells")
+
+p = DimPlot(sce.all, reduction = "umap", label = T, group.by = "celltype.main")
+ggsave("9.pdf", p, width = 7, height = 6)
+
+#p1 = DimPlot(sce.all, reduction = "umap", label = T, group.by = "celltype.main")
+#p2 = DimPlot(sce.all, reduction = "umap", label = T, group.by = "celltype.1")
+#ggsave("10.pdf", p1|p2, width = 15, height = 6)
+
+
+
+
+
+
+#LISI
+rm(list = ls())
+library(Seurat)
+library(ggplot2)
+
+work_dir <- "D:/WDR4 "
+input_file <- file.path(work_dir, "7sce.all_celltype.rds")
+output_dir <- file.path(work_dir, "LISI_results1")
+batch_col <- "orig.ident"
+celltype_col <- "celltype.1"
+dims_use <- 1:40
+perplexity_use <- 30L
+
+set.seed(123)
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+sce.all <- readRDS(input_file)
+
+reductions_needed <- c("pca", "harmony")
+missing_reductions <- setdiff(reductions_needed, Reductions(sce.all))
+meta <- sce.all[[]]
+cells <- colnames(sce.all)
+
+pca_mat_all <- Embeddings(sce.all, reduction = "pca")
+harmony_mat_all <- Embeddings(sce.all, reduction = "harmony")
+
+pca_mat <- pca_mat_all[cells, dims_use, drop = FALSE]
+harmony_mat <- harmony_mat_all[cells, dims_use, drop = FALSE]
+
+batch_factor <- validate_labels(meta[[batch_col]], batch_col)
+celltype_factor <- validate_labels(meta[[celltype_col]], celltype_col)
+
+minimum_n <- 3L * perplexity_use + 1L
+
+write.csv(
+  data.frame(batch = batch_factor) |>
+    { as.data.frame(table(batch = .$batch)) } |>
+    { setNames(., c("batch", "n_cells")) },
+  file.path(output_dir, "01_batch_cell_counts.csv"),
+  row.names = FALSE
+)
+
+write.csv(
+  data.frame(batch = batch_factor, celltype = celltype_factor) |>
+    { as.data.frame(table(batch = .$batch, celltype = .$celltype)) },
+  file.path(output_dir, "01_batch_by_celltype_counts.csv"),
+  row.names = FALSE
+)
+
+compute_scores <- function(embedding, labels_df) {
+  ans <- lisi::compute_lisi(
+    X = embedding,
+    meta_data = labels_df,
+    label_colnames = colnames(labels_df),  # batch 和 celltype
+    perplexity = perplexity_use
+  )
+  ans}
+
+labels_df <- data.frame(
+  batch = batch_factor,
+  celltype = celltype_factor,
+  row.names = cells
+)
+
+message("计算PCA空间 iLISI / cLISI……")
+lisi_before <- compute_scores(pca_mat, labels_df)
+
+message("计算Harmony空间 iLISI / cLISI……")
+lisi_after <- compute_scores(harmony_mat, labels_df)
+
+if (!all(c("batch", "celltype") %in% colnames(lisi_before))) {
+  stop("compute_lisi输出列名不符合预期。期望包含batch与celltype列；实际：",
+       paste(colnames(lisi_before), collapse = ", "))
+}
+
+scores <- data.frame(
+  cell = cells,
+  batch = as.character(labels_df$batch),
+  iLISI_before = lisi_before$batch,
+  iLISI_after  = lisi_after$batch,
+  cLISI_before = lisi_before$celltype,
+  cLISI_after  = lisi_after$celltype,
+  stringsAsFactors = FALSE
+)
+
+scores$delta_iLISI <- scores$iLISI_after - scores$iLISI_before
+scores$delta_cLISI <- scores$cLISI_after - scores$cLISI_before
+
+write.csv(scores, file.path(output_dir, "02_LISI_per_cell_with_cLISI.csv"), row.names = FALSE)
+
+summarize_one <- function(x) {
+  c(
+    median = median(x),
+    Q1 = unname(quantile(x, 0.25)),
+    Q3 = unname(quantile(x, 0.75)),
+    mean = mean(x)
+  )
+}
+
+add_rows <- function(df_list, metric, stage, group_kind, group_name, values) {
+  st <- summarize_one(values)
+  df_list[[length(df_list) + 1L]] <- data.frame(
+    metric = metric,
+    stage = stage,
+    group_kind = group_kind,
+    group = group_name,
+    n_cells = length(values),
+    median = st[["median"]],
+    Q1 = st[["Q1"]],
+    Q3 = st[["Q3"]],
+    mean = st[["mean"]],
+    stringsAsFactors = FALSE
+  )
+  df_list
+}
+
+summary_list <- list()
+metrics <- c("iLISI", "cLISI")
+stages <- c("before", "after")
+
+for (metric in metrics) {
+  for (stage in stages) {
+    col_name <- paste0(metric, "_", stage)
+    vals <- scores[[col_name]]
+    
+    # global
+    summary_list <- add_rows(summary_list, metric, stage, "global", "all_cells", vals)
+    
+    # by batch
+    for (b in sort(unique(scores$batch))) {
+      summary_list <- add_rows(summary_list, metric, stage, "batch", b, vals[scores$batch == b])
+    }
+    
+    # by celltype (global neighborhood按类型汇总)
+    scores$celltype <- as.character(labels_df$celltype)
+    for (ct in sort(unique(scores$celltype))) {
+      summary_list <- add_rows(
+        summary_list, metric, stage,
+        "celltype_global_neighborhood", ct,
+        vals[scores$celltype == ct]
+      )
+    }
+  }
+}
+
+summary_table <- do.call(rbind, summary_list)
+write.csv(summary_table, file.path(output_dir, "03_LISI_summary.csv"), row.names = FALSE)
+print(summary_table[summary_table$group_kind == "global", ], row.names = FALSE)
+
+plot_metric <- function(metric, out_prefix, width = 6, height = 5) {
+  plot_data <- data.frame(
+    batch = rep(scores$batch, 2),
+    celltype = rep(scores$celltype, 2),
+    stage = factor(rep(c("Before: PCA", "After: Harmony"), each = nrow(scores)),
+                   levels = c("Before: PCA", "After: Harmony")),
+    value = c(scores[[paste0(metric, "_before")]], scores[[paste0(metric, "_after")]]),
+    stringsAsFactors = FALSE
+  )
+  
+  p <- ggplot(plot_data, aes(x = stage, y = value, fill = stage)) +
+    geom_boxplot(width = 0.55, outlier.shape = NA) +
+    scale_fill_manual(values = c("#7F8C8D", "#2874A6")) +
+    labs(x = NULL,
+         y = paste0(metric, " (raw)"),
+         title = paste0(metric, ": before vs after Harmony"),
+         subtitle = "Global neighborhoods; boxes: median and interquartile range") +
+    theme_classic(base_size = 12) +
+    theme(legend.position = "none")
+  
+  ggsave(file.path(output_dir, paste0(out_prefix, "_global.pdf")), plot = p, width = width, height = height)
+  
+  p_batch <- p + facet_wrap(~batch, scales = "fixed", ncol = 4) +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1))
+  
+  ggsave(
+    file.path(output_dir, paste0(out_prefix, "_by_batch.pdf")),
+    plot = p_batch,
+    width = 12,
+    height = max(4, ceiling(length(unique(plot_data$batch))) / 4) * 3
+  )
+ 
+  p_celltype <- p + facet_wrap(~celltype, scales = "free", ncol = 4) +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1))
+  
+  ggsave(
+    file.path(output_dir, paste0(out_prefix, "_by_celltype.pdf")),
+    plot = p_celltype,
+    width = 12,
+    height = max(4, ceiling(length(unique(plot_data$celltype))) / 4) * 3
+  )
+}
+
+plot_metric("iLISI", "04_iLISI")
+plot_metric("cLISI", "04_cLISI")
+
+config <- data.frame(
+  input_file = input_file,
+  output_dir = output_dir,
+  batch_col = batch_col,
+  celltype_col = celltype_col,
+  dims_use = paste(dims_use, collapse = ","),
+  perplexity_use = perplexity_use,
+  n_cells = nrow(sce.all[[]]),
+  n_batches = nlevels(batch_factor),
+  n_celltypes = nlevels(celltype_factor),
+  stringsAsFactors = FALSE
+)
+
+write.csv(config, file.path(output_dir, "07_parameters.csv"), row.names = FALSE)
+capture.output(sessionInfo(), file = file.path(output_dir, "08_sessionInfo.txt"))
+
+
+
+
+
+
+#Cell chat
+rm(list=ls())
+setwd("D:/WDR4 ")
+
+library(Seurat)
+library(data.table)
+library(stringr)
+library(tibble)
+library(ggplot2)
+library(patchwork)
+library(DoubletFinder)
+library(ROGUE)
+library(clustree)
+library(harmony)
+library(dplyr)
+library(monocle)
+library(tidyverse)
+library(CellChat)
+
+sce.all = readRDS("sce_all_tumor.rds")
+table(Idents(sce.all))
+Idents(sce.all) = "celltype.1"
+table(Idents(sce.all))
+
+
+#sce.all$WDR4_group <- ifelse(FetchData(sce.all, "WDR4") > 0, "WDR4+", "WDR4-")
+#DimPlot(sce.all, group.by = "WDR4_group", reduction = "umap")
+
+expr_WDR4 <- FetchData(sce.all, "WDR4")[,1]
+
+sce.all$WDR4_epithelial_status <- as.character(sce.all$celltype.1)
+
+sce.all$WDR4_epithelial_status[
+  sce.all$celltype.1 == "Epithelial" & expr_WDR4 > 0
+] <- "WDR4+Epi"
+
+sce.all$WDR4_epithelial_status[
+  sce.all$celltype.1 == "Epithelial" & expr_WDR4 <= 0
+] <- "WDR4−Epi"
+
+sce.all$WDR4_epithelial_status <- factor(sce.all$WDR4_epithelial_status)
+
+table(sce.all$WDR4_epithelial_status)
+
+cellchat <- createCellChat(sce.all@assays$RNA$data, meta = sce.all@meta.data,
+                           group.by = "WDR4_epithelial_status")
+
+CellChatDB <- CellChatDB.human
+
+cellchat <- identifyOverExpressedGenes(cellchat)
+
+cellchat <- identifyOverExpressedInteractions(cellchat)
+
+cellchat <- projectData(cellchat, PPI.human)
+
+cellchat <- computeCommunProb(cellchat, raw.use = F)   
+cellchat <- filterCommunication(cellchat, min.cells = 10)
+
+cellchat <- computeCommunProbPathway(cellchat)
+
+df.net <- subsetCommunication(cellchat)
+write.csv(df.net, "1Gene1.csv", row.names = F)
+
+df.netP <- subsetCommunication(cellchat, slot.name = "netP")
+write.csv(df.netP, "2Pathway2.csv", row.names = F)
+
+cellchat <- aggregateNet(cellchat)
+
+saveRDS(cellchat, file = "3cellchat.rds")
+
+cellchat = readRDS("3cellchat.rds")
+
+
+groupSize <- as.numeric(table(cellchat@idents))
+pdf("4NetVisual_overview_all.pdf", width = 8, height = 6)
+par(xpd = TRUE)
+netVisual_circle(cellchat@net$count, vertex.weight = groupSize, weight.scale = T,
+                 label.edge = F, title.name = "Number of interactions")
+netVisual_circle(cellchat@net$weight, vertex.weight = groupSize, weight.scale = T,
+                 label.edge = F, title.name = "Interaction weights/strength")
+dev.off()
+
+pdf("5NetVisual_overview_split.pdf", width = 6, height = 5)
+mat <- cellchat@net$weight
+for (i in 1:nrow(mat)) {
+  mat2 <- matrix(0, nrow = nrow(mat), ncol = ncol(mat), dimnames= dimnames(mat))
+  mat2[i,] <- mat[i, ]
+  par(xpd = TRUE)
+  netVisual_circle(mat2, vertex.weight = groupSize, weight.scale = T,
+                   edge.weight.max = max(mat), title.name = rownames(mat)[i])
+  
+}
+dev.off()
+
+mypathways <- cellchat@netP$pathways
+mypathways <- mypathways[1:20]
+mypathways
+
+pdf("6NetVisual_pathways_circle15.pdf", width = 6, height = 5)
+for (pathways.show in mypathways) {
+  par(xpd = TRUE)
+  netVisual_aggregate(cellchat,signaling = pathways.show, layout = "circle")
+}
+dev.off()
+
+pdf("7NetVisual_pathways_chord20.pdf", width = 6, height = 6)
+for (pathways.show in mypathways) {
+  par(xpd = TRUE)
+  netVisual_aggregate(cellchat, signaling = pathways.show, layout = "chord")
+}
+dev.off()
+
+pdf("8NetVisual_pathways_heatmap15.pdf", width = 7, height = 5)
+for (pathways.show in mypathways) {
+  par(xpd = TRUE)
+  p <- netVisual_heatmap(cellchat, signaling = pathways.show, color.heatmap = "Reds")
+  plot(p)
+}
+dev.off()
