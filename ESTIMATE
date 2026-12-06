@@ -1,0 +1,64 @@
+setwd("F:/WDR4/10-ESTIMATE Score") 
+rm(list=ls())
+library(tidyverse)
+#library(utils)
+#install.packages("estimate", 
+#                 repos="http://r-forge.r-project.org", 
+#                 dependencies=TRUE)
+library(estimate)
+
+library(data.table)
+rt <- fread('18_1017_survival.csv')
+rt <- rt %>% column_to_rownames('V1')
+library(tidyverse)
+rt <- rt %>% t() %>% as.data.frame()
+write.csv(rt,file = "18.csv")
+
+
+filterCommonGenes(input.f = input_file_dir, 
+                  output.f = output_file_dir, 
+                  id = "GeneSymbol")  
+#[1] "Merged dataset includes 9489 genes (923 mismatched)."
+
+estimateScore(input.ds = output_file_dir, 
+              output.ds = output_estimate, 
+              platform="affymetrix")  
+#[1] "1 gene set: StromalSignature  overlap= 136"
+#[1] "2 gene set: ImmuneSignature  overlap= 139"  
+
+
+scores <- read.table(output_estimate,skip = 2,header = T)
+rownames(scores)=scores[,1]
+head(scores[,1:5])
+
+
+scores$sample <- rownames(scores)
+scores <- data.frame(scores,row.names = NULL)
+write.table(scores,file = 'D:/estimateScore.txt',quote = FALSE,sep = "\t",row.names = FALSE)
+
+library(stringr)
+library(tidyr)
+library(ggplot2)
+library(ggpubr)
+library(ggsci)
+library(lemon)
+
+
+
+scores =read.table("estimateScore.txt", header=T, sep="\t", check.names=F)
+scores$group <- substr(x = scores$sample,start = 1,stop = 2)
+
+ESTIMATE_result=rownames_to_column(ESTIMATE_result,var = "sample")
+Cluster=rownames_to_column(Cluster,var = "sample")
+Estimate_group=inner_join(ESTIMATE_result,Cluster,by="sample")
+write.csv(Estimate_group,file="Estimate_group.csv",row.names = T)
+
+scores2 <- pivot_longer(data = scores,cols = colnames(scores)[1:4],names_to = "score",values_to = 'value')
+ggplot(scores2, aes(x = group, y = value, fill = group)) +
+  geom_boxplot(position = position_dodge(0.8)) +
+  theme_bw(base_size = 16) + 
+  theme(panel.grid=element_blank()) +
+  facet_rep_wrap(. ~ score,scales = 'free',repeat.tick.labels = 'left',ncol = 4)+
+  scale_fill_nejm() +
+  stat_compare_means(comparisons = combn(unique(scores$group), 2, simplify =FALSE),
+                     method = 't.test') 
